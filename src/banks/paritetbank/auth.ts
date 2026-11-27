@@ -5,18 +5,28 @@ import { saveDebugSnapshot } from '../../utils/debug';
 import { getConfig } from '../../config/store';
 
 const BANK_ID = 'paritetbank';
-// The account lives on the bank's "new IT architecture" host. Signing in on the old
-// https://eparitet.by still works but redirects here and needs a second sign-in
-// (see waitForPostLogin).
-const BASE_URL = 'https://new.eparitet.by';
+// From 09.2026 the account was served by the "new IT architecture" host
+// new.eparitet.by; by 27.11.2026 that host answers every request (pages and API) with
+// the F5 stub «This page can't be displayed», while eparitet.by works again. Start on
+// eparitet.by: should it redirect to another host again, waitForPostLogin follows.
+const BASE_URL = 'https://eparitet.by';
 // Vue Router path used for the login page
 const SIGN_IN_PATH = '/sign-in';
+
+/** The bank's load balancer stub — served with 200 instead of the SPA when a host is off. */
+async function isBankErrorPage(page: Page): Promise<boolean> {
+  return page.evaluate(() =>
+    document.title.trim() === 'Error'
+    && (document.body?.innerText ?? '').includes("This page can't be displayed"),
+  ).catch(() => false);
+}
 
 export async function isLoggedIn(page: Page): Promise<boolean> {
   try {
     const url = page.url();
     logger.debug('[paritetbank] isLoggedIn check', { url });
-    return url.includes('eparitet.by') && !url.includes(SIGN_IN_PATH);
+    if (!url.includes('eparitet.by') || url.includes(SIGN_IN_PATH)) return false;
+    return !(await isBankErrorPage(page));
   } catch {
     return false;
   }
@@ -40,6 +50,10 @@ export async function login(): Promise<Page> {
     // Vue SPA needs time to hydrate and run the router guard
     await page.waitForTimeout(3_000);
     await saveDebugSnapshot(page, 'paritetbank-01-initial');
+
+    if (await isBankErrorPage(page)) {
+      throw new Error(`${new URL(page.url()).host} answers with an error stub ("This page can't be displayed")`);
+    }
 
     if (await isLoggedIn(page)) {
       logger.info('[paritetbank] Already authenticated (session cookie valid)', { url: page.url() });
@@ -97,11 +111,10 @@ async function submitCredentials(page: Page, bankLogin: string, bankPassword: st
   await page.locator('button[type="submit"]').first().click();
 }
 
-// Safety net for a host that redirects elsewhere: since 09.2026 signing in on the old
-// eparitet.by returns `redirectUri: https://new.eparitet.by/` from auth/signin, and the
-// SPA shows a notice whose «Перейти» button moves to that host — which keeps its own
-// session and asks for the credentials again. BASE_URL now points at the new host
-// directly, so this only kicks in if the bank starts redirecting again.
+// Following a host redirect: in 09.2026 signing in on eparitet.by returned
+// `redirectUri: https://new.eparitet.by/` from auth/signin, and the SPA showed a notice
+// whose «Перейти» button moved to that host — which keeps its own session and asks for
+// the credentials again.
 const NOTICE_BUTTON = '.signin-ms-modal__button';
 
 async function waitForPostLogin(
